@@ -27,7 +27,7 @@ import { CreateOptionDto } from './dto/create-option.dto';
 import { ProductsService } from './products.service';
 
 const ALLOWED_MIME = /image\/(jpeg|jpg|png|gif|webp)/;
-const MAX_SIZE_BYTES = 5 * 1024 * 1024;
+const MAX_SIZE_BYTES = 20 * 1024 * 1024;
 
 @Controller()
 export class ProductsController {

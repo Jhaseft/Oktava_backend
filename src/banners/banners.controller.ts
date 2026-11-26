@@ -23,7 +23,7 @@ import { CreateBannerDto } from './dto/create-banner.dto';
 import { UpdateBannerDto } from './dto/update-banner.dto';
 
 const ALLOWED_MIME = /image\/(jpeg|jpg|png|gif|webp)/;
-const MAX_SIZE_BYTES = 10 * 1024 * 1024;
+const MAX_SIZE_BYTES = 20 * 1024 * 1024;
 
 @Controller('banners')
 export class BannersController {
