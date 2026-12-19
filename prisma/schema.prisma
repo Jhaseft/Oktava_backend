@@ -288,6 +288,24 @@ model StoreSettings {
 }
 
 // ─────────────────────────────────────────────
+//  ZONAS DE DELIVERY (cobro por distancia)
+// ─────────────────────────────────────────────
+// Tabla de rangos editable desde el admin web: cada fila significa "hasta `maxKm`
+// kilómetros, el costo es `cost`". El costo de un pedido es el de la primera zona
+// cuyo `maxKm >= distancia`; si la distancia supera el mayor `maxKm`, la dirección
+// queda fuera del rango de entrega.
+model DeliveryZone {
+  id        Int      @id @default(autoincrement())
+  maxKm     Decimal  @map("max_km") @db.Decimal(5, 2)
+  cost      Decimal  @db.Decimal(10, 2)
+  sortOrder Int      @default(0) @map("sort_order")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("delivery_zones")
+}
+
+// ─────────────────────────────────────────────
 //  BANNERS (carrusel promocional del Home)
 // ─────────────────────────────────────────────
 

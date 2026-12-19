@@ -63,15 +63,6 @@ function haversineKm(lat1: number, lng1: number, lat2: number, lng2: number): nu
   return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
-const MAX_DELIVERY_KM = 14;
-
-function calcDeliveryFee(km: number): number {
-  // Base 10 Bs hasta 2 km; +1 Bs por cada 0.5 km adicionales.
-  // Ej: 2 km → 10, 2.5 km → 11, 3 km → 12, y así.
-  const extra = Math.max(0, km - 2);
-  return Math.round(10 + extra * 2);
-}
-
 // Bolivia es UTC-4. Calcula el rango UTC del día actual según zona horaria boliviana.
 function getBoliviaDay(): { start: Date; end: Date } {
   const BOL_OFFSET_MS = 4 * 60 * 60 * 1000; // UTC-4
@@ -197,12 +188,13 @@ export class OrdersService {
         Number(address.latitude),
         Number(address.longitude),
       );
-      if (km > MAX_DELIVERY_KM) {
+      const quote = await this.store.calcDeliveryFee(km);
+      if (quote.outOfRange) {
         throw new BadRequestException(
-          `La dirección está fuera del rango de entrega (máximo ${MAX_DELIVERY_KM} km).`,
+          `La dirección está fuera del rango de entrega (máximo ${quote.maxKm} km).`,
         );
       }
-      deliveryFee = calcDeliveryFee(km);
+      deliveryFee = quote.fee;
       deliverySnapshot = {
         deliveryLabel: address.label,
         deliveryDirection: address.direction,

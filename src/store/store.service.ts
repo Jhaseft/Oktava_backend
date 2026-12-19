@@ -2,6 +2,7 @@ import { HttpException, HttpStatus, Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma.service';
 import { BusinessHourDto, UpdateHoursDto } from './dto/update-hours.dto';
 import { UpdateSettingsDto } from './dto/update-settings.dto';
+import { UpdateDeliveryZonesDto } from './dto/update-delivery-zones.dto';
 
 const BOL_OFFSET_MS = 4 * 60 * 60 * 1000; // Bolivia es UTC-4
 const SETTINGS_ID = 1;
@@ -41,6 +42,9 @@ export type StoreStatus = {
 @Injectable()
 export class StoreService {
   constructor(private readonly prisma: PrismaService) {}
+
+  /** Evita recrear/sembrar las zonas en cada request una vez listas. */
+  private zonesReady = false;
 
   /** Día (0-6) y minutos desde medianoche en hora de Bolivia (UTC-4). */
   private nowBolivia(): { dayOfWeek: number; minutes: number } {
@@ -196,5 +200,96 @@ export class StoreService {
         HttpStatus.FORBIDDEN,
       );
     }
+  }
+
+  // ─── Zonas de delivery (cobro por distancia) ───────────────────────────────
+
+  /**
+   * Garantiza que la tabla `delivery_zones` exista y, si está vacía, la siembra
+   * con la fórmula histórica (base 10 Bs hasta 2 km, +1 Bs por cada 0.5 km) hasta
+   * 21 km. 100% aditivo: nunca borra datos. Idempotente.
+   */
+  private async ensureZones(): Promise<void> {
+    if (this.zonesReady) return;
+
+    await this.prisma.$executeRawUnsafe(`
+      CREATE TABLE IF NOT EXISTS "delivery_zones" (
+        "id" SERIAL PRIMARY KEY,
+        "max_km" DECIMAL(5,2) NOT NULL,
+        "cost" DECIMAL(10,2) NOT NULL,
+        "sort_order" INTEGER NOT NULL DEFAULT 0,
+        "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        "updated_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+      )
+    `);
+
+    const count = await this.prisma.deliveryZone.count();
+    if (count === 0) {
+      const seed: { maxKm: number; cost: number; sortOrder: number }[] = [];
+      let i = 0;
+      for (let km = 2; km <= 21 + 1e-9; km += 0.5) {
+        const rounded = Math.round(km * 10) / 10;
+        const cost = Math.round(10 + Math.max(0, rounded - 2) * 2);
+        seed.push({ maxKm: rounded, cost, sortOrder: i++ });
+      }
+      await this.prisma.deliveryZone.createMany({ data: seed });
+    }
+
+    this.zonesReady = true;
+  }
+
+  /** Lista las zonas ordenadas por distancia (números, no Decimal). */
+  async getDeliveryZones(): Promise<{ id: number; maxKm: number; cost: number }[]> {
+    await this.ensureZones();
+    const zones = await this.prisma.deliveryZone.findMany({
+      orderBy: { maxKm: 'asc' },
+    });
+    return zones.map((z) => ({
+      id: z.id,
+      maxKm: Number(z.maxKm),
+      cost: Number(z.cost),
+    }));
+  }
+
+  /**
+   * Reemplaza TODA la tabla de zonas por la que envía el admin (editar/agregar/
+   * borrar filas desde el web). Solo afecta la config de delivery, no pedidos.
+   */
+  async replaceDeliveryZones(dto: UpdateDeliveryZonesDto) {
+    await this.ensureZones();
+
+    const sorted = [...dto.zones].sort((a, b) => a.maxKm - b.maxKm);
+
+    await this.prisma.$transaction([
+      this.prisma.deliveryZone.deleteMany({}),
+      this.prisma.deliveryZone.createMany({
+        data: sorted.map((z, i) => ({
+          maxKm: z.maxKm,
+          cost: z.cost,
+          sortOrder: i,
+        })),
+      }),
+    ]);
+
+    return this.getDeliveryZones();
+  }
+
+  /**
+   * Costo del delivery para una distancia: el de la primera zona cuyo `maxKm >=`
+   * la distancia. Si supera el mayor `maxKm` (o no hay zonas), queda fuera de rango.
+   */
+  async calcDeliveryFee(
+    km: number,
+  ): Promise<{ fee: number; outOfRange: boolean; maxKm: number }> {
+    const zones = await this.getDeliveryZones();
+    if (zones.length === 0) {
+      return { fee: 0, outOfRange: true, maxKm: 0 };
+    }
+    const maxKm = zones[zones.length - 1].maxKm;
+    if (km > maxKm) {
+      return { fee: 0, outOfRange: true, maxKm };
+    }
+    const zone = zones.find((z) => km <= z.maxKm) ?? zones[zones.length - 1];
+    return { fee: zone.cost, outOfRange: false, maxKm };
   }
 }
