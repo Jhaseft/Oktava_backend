@@ -444,6 +444,39 @@ export class OrdersService {
     return mapOrder(updated);
   }
 
+  /**
+   * Aplica un cambio de estado solicitado por el sistema externo
+   * (Restaurante_Oktava) cuando cocina/admin avanza el pedido allá. Actualiza el
+   * estado y notifica al cliente por push (reutiliza STATUS_PUSH), igual que el
+   * panel admin. No vuelve a emitir webhook de salida (evita bucles).
+   */
+  async updateStatusFromExternal(id: string, status: OrderStatus) {
+    const order = await this.prisma.order.findUnique({ where: { id } });
+    if (!order) throw new NotFoundException('Pedido no encontrado.');
+
+    const updated = await this.prisma.order.update({
+      where: { id },
+      data: { status },
+      include: {
+        items: { include: { selectedOptions: true } },
+        address: true,
+      },
+    });
+
+    if (order.status !== status) {
+      const push = STATUS_PUSH[status];
+      if (push) {
+        void this.notifications.sendToUser(updated.userId, {
+          title: push.title,
+          body: `${push.body} (Pedido ${updated.orderNumber})`,
+          data: { type: 'order', orderId: updated.id, status },
+        });
+      }
+    }
+
+    return mapOrder(updated);
+  }
+
   async confirmReceived(orderId: string, userId: string) {
     const order = await this.prisma.order.findUnique({ where: { id: orderId } });
     if (order?.userId !== userId) throw new NotFoundException('Pedido no encontrado.');
