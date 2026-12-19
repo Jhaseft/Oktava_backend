@@ -192,6 +192,10 @@ export class PaymentsService {
         }),
       ]);
 
+      // Pago Niubiz aprobado: recién ahora el pedido viaja al sistema externo,
+      // ya marcado como pagado. Fire-and-forget (no rompe la respuesta del pago).
+      void this.orders.emitOrderCreatedWebhook(payment.orderId, true);
+
       return {
         success: true,
         orderId: payment.orderId,

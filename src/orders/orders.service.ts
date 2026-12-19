@@ -11,6 +11,7 @@ import { CreateOrderDto } from './dto/create-order.dto';
 import { OrderStatus, OrderType } from '@prisma/client';
 import { NotificationsService } from '../notifications/notifications.service';
 import { StoreService } from '../store/store.service';
+import { WebhooksService } from '../webhooks/webhooks.service';
 
 /**
  * Mensaje de notificación por estado de pedido (solo los relevantes para el
@@ -144,6 +145,7 @@ export class OrdersService {
     private readonly prisma: PrismaService,
     private readonly notifications: NotificationsService,
     private readonly store: StoreService,
+    private readonly webhooks: WebhooksService,
   ) {}
 
   async create(
@@ -345,7 +347,35 @@ export class OrdersService {
       }
     }
 
-    return mapOrder(order);
+    const mapped = mapOrder(order);
+
+    // Envía el pedido al sistema externo (Restaurante_Oktava) por webhook.
+    // Solo para el checkout directo (nace en PENDING = sin pago online): llega al
+    // otro sistema como NO pagado, para cobrarse en el local. Los pedidos QR/Niubiz
+    // nacen en PENDING_PAYMENT y se envían recién al confirmarse el pago (ver
+    // `emitOrderCreatedWebhook`), ya marcados como pagados.
+    // Fire-and-forget: un fallo de entrega no debe romper la creación del pedido.
+    if (initialStatus === OrderStatus.PENDING) {
+      void this.webhooks.sendOrderCreated(mapped, user, false);
+    }
+
+    return mapped;
+  }
+
+  /**
+   * Envía el webhook `order.created` al sistema externo para un pedido que ya
+   * existe (lo usan los flujos de pago QR/Niubiz al confirmarse el cobro, para
+   * recién entonces materializar el pedido en el otro sistema como pagado).
+   * Fire-and-forget: no lanza.
+   */
+  async emitOrderCreatedWebhook(orderId: string, paid: boolean): Promise<void> {
+    const order = await this.prisma.order.findUnique({
+      where: { id: orderId },
+      include: { items: { include: { selectedOptions: true } }, address: true },
+    });
+    if (!order) return;
+    const user = await this.prisma.user.findUnique({ where: { id: order.userId } });
+    await this.webhooks.sendOrderCreated(mapOrder(order), user, paid);
   }
 
   async findMine(userId: string) {
