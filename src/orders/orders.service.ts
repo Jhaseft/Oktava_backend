@@ -12,6 +12,7 @@ import { OrderStatus, OrderType } from '@prisma/client';
 import { NotificationsService } from '../notifications/notifications.service';
 import { StoreService } from '../store/store.service';
 import { WebhooksService } from '../webhooks/webhooks.service';
+import { OrderCreatedPaymentMethod } from '../webhooks/dto/order-created.payload';
 
 /**
  * Mensaje de notificación por estado de pedido (solo los relevantes para el
@@ -348,7 +349,7 @@ export class OrdersService {
     // `emitOrderCreatedWebhook`), ya marcados como pagados.
     // Fire-and-forget: un fallo de entrega no debe romper la creación del pedido.
     if (initialStatus === OrderStatus.PENDING) {
-      void this.webhooks.enqueueOrderCreated(mapped, user, false);
+      void this.webhooks.enqueueOrderCreated(mapped, user, false, 'CASH');
     }
 
     return mapped;
@@ -360,14 +361,18 @@ export class OrdersService {
    * recién entonces materializar el pedido en el otro sistema como pagado).
    * Fire-and-forget: no lanza.
    */
-  async emitOrderCreatedWebhook(orderId: string, paid: boolean): Promise<void> {
+  async emitOrderCreatedWebhook(
+    orderId: string,
+    paid: boolean,
+    method: OrderCreatedPaymentMethod,
+  ): Promise<void> {
     const order = await this.prisma.order.findUnique({
       where: { id: orderId },
       include: { items: { include: { selectedOptions: true } }, address: true },
     });
     if (!order) return;
     const user = await this.prisma.user.findUnique({ where: { id: order.userId } });
-    await this.webhooks.enqueueOrderCreated(mapOrder(order), user, paid);
+    await this.webhooks.enqueueOrderCreated(mapOrder(order), user, paid, method);
   }
 
   async findMine(userId: string) {

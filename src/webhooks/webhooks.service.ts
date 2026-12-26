@@ -7,6 +7,7 @@ import { createHmac, randomUUID } from 'crypto';
 import {
   OrderCreatedCustomer,
   OrderCreatedData,
+  OrderCreatedPaymentMethod,
 } from './dto/order-created.payload';
 
 /**
@@ -48,9 +49,14 @@ export class WebhooksService {
    * @param paid `true` si el pedido ya está pagado (QR/Niubiz); `false` si se
    *   cobrará en el local (retiro / contra entrega).
    */
-  async enqueueOrderCreated(order: any, user: any, paid: boolean): Promise<void> {
+  async enqueueOrderCreated(
+    order: any,
+    user: any,
+    paid: boolean,
+    method: OrderCreatedPaymentMethod,
+  ): Promise<void> {
     if (!this.enabled || !this.targetUrl || !this.secret) return;
-    const data = this.buildData(order, user, paid);
+    const data = this.buildData(order, user, paid, method);
     try {
       await this.queue.add('order.created', data);
     } catch (e: any) {
@@ -94,7 +100,12 @@ export class WebhooksService {
     }
   }
 
-  private buildData(order: any, user: any, paid: boolean): OrderCreatedData {
+  private buildData(
+    order: any,
+    user: any,
+    paid: boolean,
+    method: OrderCreatedPaymentMethod,
+  ): OrderCreatedData {
     const customer: OrderCreatedCustomer = {
       firstName: user?.firstName ?? '',
       lastName: user?.lastName ?? '',
@@ -110,7 +121,7 @@ export class WebhooksService {
       deliveryFee: Number(order.deliveryFee),
       total: Number(order.total),
       notes: order.notes ?? null,
-      payment: { paid },
+      payment: { paid, method },
       customer,
       address: order.address
         ? {

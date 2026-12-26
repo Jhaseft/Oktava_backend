@@ -490,7 +490,7 @@ export class BanecoService implements OnModuleInit, OnModuleDestroy {
 
     // Pago QR confirmado: recién ahora el pedido viaja al sistema externo, ya
     // marcado como pagado. Fire-and-forget (no rompe la acreditación del pago).
-    void this.orders.emitOrderCreatedWebhook(payment.orderId, true);
+    void this.orders.emitOrderCreatedWebhook(payment.orderId, true, 'QR');
 
     // El pago quedó confirmado por esta llamada: apagamos el escuchador.
     this.stopWatcher(qrId);

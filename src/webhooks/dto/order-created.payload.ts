@@ -32,6 +32,9 @@ export interface OrderCreatedItem {
   selectedOptions: OrderCreatedItemOption[];
 }
 
+/** Método con el que se pagó/pagará el pedido, para que el receptor lo muestre. */
+export type OrderCreatedPaymentMethod = 'CASH' | 'QR' | 'CARD';
+
 export interface OrderCreatedPayment {
   /**
    * `true` = el pedido ya se pagó en la app (QR/Niubiz). El receptor lo marca
@@ -39,6 +42,12 @@ export interface OrderCreatedPayment {
    * contra entrega): el receptor lo deja pendiente para cobrar en caja.
    */
   paid: boolean;
+  /**
+   * Método de pago real del pedido: `QR` (Baneco), `CARD` (Niubiz) o `CASH`
+   * (efectivo en el local / contra entrega). El receptor lo mapea a su método de
+   * cobro para no mostrar "Efectivo" en un pedido pagado por QR.
+   */
+  method: OrderCreatedPaymentMethod;
 }
 
 export interface OrderCreatedData {
