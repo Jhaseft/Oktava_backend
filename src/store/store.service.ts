@@ -1,5 +1,6 @@
 import { HttpException, HttpStatus, Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma.service';
+import { CacheService, CACHE_KEYS } from '../cache/cache.service';
 import { BusinessHourDto, UpdateHoursDto } from './dto/update-hours.dto';
 import { UpdateSettingsDto } from './dto/update-settings.dto';
 import { UpdateDeliveryZonesDto } from './dto/update-delivery-zones.dto';
@@ -39,9 +40,14 @@ export type StoreStatus = {
   };
 };
 
+const ZONES_TTL = 300; // segundos
+
 @Injectable()
 export class StoreService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly cache: CacheService,
+  ) {}
 
   /** Evita recrear/sembrar las zonas en cada request una vez listas. */
   private zonesReady = false;
@@ -238,17 +244,19 @@ export class StoreService {
     this.zonesReady = true;
   }
 
-  /** Lista las zonas ordenadas por distancia (números, no Decimal). */
+  /** Lista las zonas ordenadas por distancia (números, no Decimal). Cacheada. */
   async getDeliveryZones(): Promise<{ id: number; maxKm: number; cost: number }[]> {
-    await this.ensureZones();
-    const zones = await this.prisma.deliveryZone.findMany({
-      orderBy: { maxKm: 'asc' },
+    return this.cache.getOrSet(CACHE_KEYS.deliveryZones, ZONES_TTL, async () => {
+      await this.ensureZones();
+      const zones = await this.prisma.deliveryZone.findMany({
+        orderBy: { maxKm: 'asc' },
+      });
+      return zones.map((z) => ({
+        id: z.id,
+        maxKm: Number(z.maxKm),
+        cost: Number(z.cost),
+      }));
     });
-    return zones.map((z) => ({
-      id: z.id,
-      maxKm: Number(z.maxKm),
-      cost: Number(z.cost),
-    }));
   }
 
   /**
@@ -271,6 +279,8 @@ export class StoreService {
       }),
     ]);
 
+    // Invalida la caché para que el próximo request (checkout/pedido) lea lo nuevo.
+    await this.cache.del(CACHE_KEYS.deliveryZones);
     return this.getDeliveryZones();
   }
 

@@ -11,6 +11,7 @@ import { AppConfigModule } from './app-config/app-config.module';
 import { NotificationsModule } from './notifications/notifications.module';
 import { StoreModule } from './store/store.module';
 import { BannersModule } from './banners/banners.module';
+import { CacheModule } from './cache/cache.module';
 
 @Module({
   imports: [
@@ -18,6 +19,7 @@ import { BannersModule } from './banners/banners.module';
       isGlobal: true,
       envFilePath: '.env',
     }),
+    CacheModule,
     PrismaModule,
     AuthModule,
     UsersModule,

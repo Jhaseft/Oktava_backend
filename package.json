@@ -37,6 +37,7 @@
     "cloudinary": "^1.41.3",
     "expo-apple-authentication": "^57.0.1",
     "google-auth-library": "^10.6.2",
+    "ioredis": "^6.2.0",
     "jose": "^6.2.8",
     "multer-storage-cloudinary": "^4.0.0",
     "nodemailer": "^8.0.6",

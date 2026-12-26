@@ -4,6 +4,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma.service';
+import { CacheService, CACHE_KEYS } from '../cache/cache.service';
 import { CreateCategoryDto } from './dto/create-category.dto';
 import { UpdateCategoryDto } from './dto/update-category.dto';
 import { CreateProductDto } from './dto/create-product.dto';
@@ -67,9 +68,24 @@ const PRODUCT_INCLUDE = {
   },
 };
 
+const CACHE_TTL = 120; // segundos
+
 @Injectable()
 export class ProductsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly cache: CacheService,
+  ) {}
+
+  /** Borra la caché del menú público (productos). Llamar tras cualquier escritura. */
+  private invalidateProducts() {
+    return this.cache.del(CACHE_KEYS.products);
+  }
+
+  /** Categorías y productos (el menú embebe el nombre de la categoría). */
+  private invalidateCategories() {
+    return this.cache.del(CACHE_KEYS.categories, CACHE_KEYS.products);
+  }
 
   // ─── Private product mapper ────────────────────────────────────────────────
 
@@ -94,11 +110,13 @@ export class ProductsService {
   // ─── Categories — public ───────────────────────────────────────────────────
 
   async findAllCategories() {
-    const categories = await this.prisma.category.findMany({
-      where: { isActive: true },
-      orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+    return this.cache.getOrSet(CACHE_KEYS.categories, CACHE_TTL, async () => {
+      const categories = await this.prisma.category.findMany({
+        where: { isActive: true },
+        orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+      });
+      return categories.map(mapCategory);
     });
-    return categories.map(mapCategory);
   }
 
   // ─── Categories — admin ────────────────────────────────────────────────────
@@ -122,6 +140,7 @@ export class ProductsService {
           sortOrder: dto.sortOrder ?? 0,
         },
       });
+      await this.invalidateCategories();
       return mapCategory(created);
     } catch (e: any) {
       if (e.code === 'P2002') {
@@ -148,6 +167,7 @@ export class ProductsService {
           ...(dto.sortOrder !== undefined && { sortOrder: dto.sortOrder }),
         },
       });
+      await this.invalidateCategories();
       return mapCategory(updated);
     } catch (e: any) {
       if (e.code === 'P2002') {
@@ -165,18 +185,21 @@ export class ProductsService {
       where: { id },
       data: { isActive: false },
     });
+    await this.invalidateCategories();
     return { message: `Category ${id} deactivated` };
   }
 
   // ─── Products ──────────────────────────────────────────────────────────────
 
   async findAllProducts() {
-    const products = await this.prisma.product.findMany({
-      where: { isAvailable: true },
-      include: PRODUCT_INCLUDE,
-      orderBy: { createdAt: 'desc' },
+    return this.cache.getOrSet(CACHE_KEYS.products, CACHE_TTL, async () => {
+      const products = await this.prisma.product.findMany({
+        where: { isAvailable: true },
+        include: PRODUCT_INCLUDE,
+        orderBy: { createdAt: 'desc' },
+      });
+      return products.map((p) => this.mapProduct(p));
     });
-    return products.map((p) => this.mapProduct(p));
   }
 
   async findAllProductsAdmin() {
@@ -234,6 +257,7 @@ export class ProductsService {
       include: PRODUCT_INCLUDE,
     });
 
+    await this.invalidateProducts();
     return this.mapProduct(product);
   }
 
@@ -291,6 +315,7 @@ export class ProductsService {
       });
     });
 
+    await this.invalidateProducts();
     return this.mapProduct(updated);
   }
 
@@ -300,12 +325,14 @@ export class ProductsService {
       where: { id },
       data: { isAvailable: false },
     });
+    await this.invalidateProducts();
     return { message: `Product ${id} deactivated` };
   }
 
   async hardDelete(id: string) {
     await this.findOneProduct(id);
     await this.prisma.product.delete({ where: { id } });
+    await this.invalidateProducts();
     return { message: `Product ${id} permanently deleted` };
   }
 
@@ -335,6 +362,7 @@ export class ProductsService {
       include: { options: { orderBy: { sortOrder: 'asc' } } },
     });
 
+    await this.invalidateProducts();
     return mapOptionGroup(group);
   }
 
@@ -354,6 +382,7 @@ export class ProductsService {
       include: { options: { orderBy: { sortOrder: 'asc' } } },
     });
 
+    await this.invalidateProducts();
     return mapOptionGroup(updated);
   }
 
@@ -362,6 +391,7 @@ export class ProductsService {
     if (!existing) throw new NotFoundException(`OptionGroup ${groupId} not found`);
 
     await this.prisma.optionGroup.delete({ where: { id: groupId } });
+    await this.invalidateProducts();
     return { message: `OptionGroup ${groupId} deleted` };
   }
 
@@ -382,6 +412,7 @@ export class ProductsService {
       },
     });
 
+    await this.invalidateProducts();
     return mapOption(option);
   }
 
@@ -402,6 +433,7 @@ export class ProductsService {
       },
     });
 
+    await this.invalidateProducts();
     return mapOption(updated);
   }
 
@@ -412,6 +444,7 @@ export class ProductsService {
     if (!option) throw new NotFoundException(`Option ${optionId} not found in group ${groupId}`);
 
     await this.prisma.option.delete({ where: { id: optionId } });
+    await this.invalidateProducts();
     return { message: `Option ${optionId} deleted` };
   }
 }
