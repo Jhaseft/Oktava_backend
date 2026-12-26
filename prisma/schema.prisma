@@ -120,26 +120,64 @@ model Product {
   createdAt   DateTime @default(now()) @map("created_at")
   updatedAt   DateTime @updatedAt @map("updated_at")
 
-  category     Category      @relation(fields: [categoryId], references: [id])
-  optionGroups OptionGroup[]
-  orderItems   OrderItem[]
+  category         Category             @relation(fields: [categoryId], references: [id])
+  optionGroups     OptionGroup[] // grupos PRIVADos (dueño directo, legacy)
+  optionGroupLinks ProductOptionGroup[] // grupos de BIBLIOTECA enganchados (M:N)
+  components        ProductComponent[]   @relation("ComboParent") // si es combo: sus contenidos
+  usedInCombos      ProductComponent[]   @relation("ComboChild") // combos que lo usan
+  orderItems        OrderItem[]
 
   @@map("products")
 }
 
+// Un grupo puede ser PRIVADO de un producto (productId set, isLibrary=false) o de
+// BIBLIOTECA reutilizable (productId null, isLibrary=true) enganchado a N productos
+// vía product_option_groups. isActive permite deshabilitarlo globalmente.
 model OptionGroup {
   id            String  @id @default(uuid())
-  productId     String  @map("product_id")
+  productId     String? @map("product_id") // null = grupo de biblioteca
   name          String // "Elige tu presa"
   isRequired    Boolean @default(true) @map("is_required")
   minSelections Int     @default(1) @map("min_selections")
   maxSelections Int     @default(1) @map("max_selections")
   sortOrder     Int     @default(0) @map("sort_order")
+  isActive      Boolean @default(true) @map("is_active")
+  isLibrary     Boolean @default(false) @map("is_library")
 
-  product Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
-  options Option[]
+  product      Product?             @relation(fields: [productId], references: [id], onDelete: Cascade)
+  options      Option[]
+  productLinks ProductOptionGroup[]
 
   @@map("option_groups")
+}
+
+// Puente M:N entre productos y grupos de BIBLIOTECA (reutilizables).
+model ProductOptionGroup {
+  id            String @id @default(uuid())
+  productId     String @map("product_id")
+  optionGroupId String @map("option_group_id")
+  sortOrder     Int    @default(0) @map("sort_order")
+
+  product     Product     @relation(fields: [productId], references: [id], onDelete: Cascade)
+  optionGroup OptionGroup @relation(fields: [optionGroupId], references: [id], onDelete: Cascade)
+
+  @@unique([productId, optionGroupId])
+  @@map("product_option_groups")
+}
+
+// Combos: un producto (parent) compuesto por otros productos (child) reutilizados.
+model ProductComponent {
+  id              String @id @default(uuid())
+  parentProductId String @map("parent_product_id")
+  childProductId  String @map("child_product_id")
+  quantity        Int    @default(1)
+  sortOrder       Int    @default(0) @map("sort_order")
+
+  parent Product @relation("ComboParent", fields: [parentProductId], references: [id], onDelete: Cascade)
+  child  Product @relation("ComboChild", fields: [childProductId], references: [id], onDelete: Restrict)
+
+  @@unique([parentProductId, childProductId])
+  @@map("product_components")
 }
 
 model Option {

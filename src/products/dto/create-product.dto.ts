@@ -1,5 +1,6 @@
 import { Type } from 'class-transformer';
 import {
+  IsArray,
   IsBoolean,
   IsNotEmpty,
   IsNumber,
@@ -9,6 +10,7 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { CreateOptionGroupDto } from './create-option-group.dto';
+import { ProductComponentDto } from './product-component.dto';
 
 export class CreateProductDto {
   @IsString()
@@ -44,4 +46,16 @@ export class CreateProductDto {
   @ValidateNested({ each: true })
   @Type(() => CreateOptionGroupDto)
   optionGroups?: CreateOptionGroupDto[];
+
+  /** Ids de grupos de BIBLIOTECA reutilizables a enganchar a este producto. */
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  optionGroupIds?: string[];
+
+  /** Si el producto es un combo: productos hijos que lo componen. */
+  @IsOptional()
+  @ValidateNested({ each: true })
+  @Type(() => ProductComponentDto)
+  components?: ProductComponentDto[];
 }

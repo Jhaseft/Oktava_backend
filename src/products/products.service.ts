@@ -46,15 +46,29 @@ function mapOption(o: any) {
   };
 }
 
-function mapOptionGroup(g: any) {
+function mapOptionGroup(g: any, sortOverride?: number) {
   return {
     id: g.id,
     name: g.name,
     isRequired: g.isRequired,
     minSelections: g.minSelections,
     maxSelections: g.maxSelections,
-    sortOrder: g.sortOrder,
+    sortOrder: sortOverride ?? g.sortOrder,
+    isActive: g.isActive ?? true,
+    isLibrary: g.isLibrary ?? false,
     options: (g.options ?? []).map(mapOption),
+  };
+}
+
+function mapComponent(c: any) {
+  return {
+    id: c.id,
+    childProductId: c.childProductId,
+    quantity: c.quantity,
+    sortOrder: c.sortOrder,
+    name: c.child?.name ?? null,
+    imageUrl: c.child?.imageUrl ?? null,
+    price: c.child?.price == null ? null : Number(c.child.price),
   };
 }
 
@@ -64,6 +78,20 @@ const PRODUCT_INCLUDE = {
     orderBy: { sortOrder: 'asc' as const },
     include: {
       options: { orderBy: { sortOrder: 'asc' as const } },
+    },
+  },
+  optionGroupLinks: {
+    orderBy: { sortOrder: 'asc' as const },
+    include: {
+      optionGroup: {
+        include: { options: { orderBy: { sortOrder: 'asc' as const } } },
+      },
+    },
+  },
+  components: {
+    orderBy: { sortOrder: 'asc' as const },
+    include: {
+      child: { select: { id: true, name: true, imageUrl: true, price: true } },
     },
   },
 };
@@ -90,6 +118,16 @@ export class ProductsService {
   // ─── Private product mapper ────────────────────────────────────────────────
 
   private mapProduct(product: any) {
+    // Grupos PRIVADOS (dueño directo) + grupos de BIBLIOTECA enganchados (activos),
+    // fusionados en una sola lista ordenada → el menú recibe el mismo formato.
+    const privateGroups = (product.optionGroups ?? []).map((g: any) => mapOptionGroup(g));
+    const libraryGroups = (product.optionGroupLinks ?? [])
+      .filter((l: any) => l.optionGroup && l.optionGroup.isActive !== false)
+      .map((l: any) => mapOptionGroup(l.optionGroup, l.sortOrder));
+    const optionGroups = [...privateGroups, ...libraryGroups].sort(
+      (a, b) => a.sortOrder - b.sortOrder,
+    );
+
     return {
       id: product.id,
       name: product.name,
@@ -101,7 +139,9 @@ export class ProductsService {
       price: product.price == null ? null : Number(product.price),
       status: product.isAvailable ? 'active' : 'inactive',
       isAvailable: product.isAvailable,
-      optionGroups: (product.optionGroups ?? []).map(mapOptionGroup),
+      optionGroups,
+      components: (product.components ?? []).map(mapComponent),
+      isCombo: (product.components ?? []).length > 0,
       createdAt: product.createdAt,
       updatedAt: product.updatedAt,
     };
@@ -222,49 +262,75 @@ export class ProductsService {
   }
 
   async create(dto: CreateProductDto) {
-    const { optionGroups, ...productFields } = dto;
+    const { optionGroups, optionGroupIds, components, ...productFields } = dto;
 
-    const product = await this.prisma.product.create({
-      data: {
-        name: productFields.name,
-        description: productFields.description,
-        includes: productFields.includes,
-        imageUrl: productFields.imageUrl,
-        categoryId: productFields.categoryId,
-        price: productFields.price,
-        isAvailable: productFields.isAvailable ?? true,
-        ...(optionGroups?.length && {
-          optionGroups: {
-            create: optionGroups.map((g, gi) => ({
-              name: g.name,
-              isRequired: g.isRequired ?? true,
-              minSelections: g.minSelections ?? 1,
-              maxSelections: g.maxSelections ?? 1,
-              sortOrder: g.sortOrder ?? gi,
-              options: {
-                create: (g.options ?? []).map((o, oi) => ({
-                  name: o.name,
-                  extraPrice: o.extraPrice ?? 0,
-                  isAvailable: o.isAvailable ?? true,
-                  sortOrder: o.sortOrder ?? oi,
-                  ...(o.imageUrl && { imageUrl: o.imageUrl }),
-                })),
-              },
-            })),
-          },
-        }),
-      },
-      include: PRODUCT_INCLUDE,
+    const created = await this.prisma.$transaction(async (tx) => {
+      const product = await tx.product.create({
+        data: {
+          name: productFields.name,
+          description: productFields.description,
+          includes: productFields.includes,
+          imageUrl: productFields.imageUrl,
+          categoryId: productFields.categoryId,
+          price: productFields.price,
+          isAvailable: productFields.isAvailable ?? true,
+          ...(optionGroups?.length && {
+            optionGroups: {
+              create: optionGroups.map((g, gi) => ({
+                name: g.name,
+                isRequired: g.isRequired ?? true,
+                minSelections: g.minSelections ?? 1,
+                maxSelections: g.maxSelections ?? 1,
+                sortOrder: g.sortOrder ?? gi,
+                options: {
+                  create: (g.options ?? []).map((o, oi) => ({
+                    name: o.name,
+                    extraPrice: o.extraPrice ?? 0,
+                    isAvailable: o.isAvailable ?? true,
+                    sortOrder: o.sortOrder ?? oi,
+                    ...(o.imageUrl && { imageUrl: o.imageUrl }),
+                  })),
+                },
+              })),
+            },
+          }),
+        },
+      });
+
+      if (optionGroupIds?.length) {
+        await tx.productOptionGroup.createMany({
+          data: optionGroupIds.map((gid, i) => ({
+            productId: product.id,
+            optionGroupId: gid,
+            sortOrder: 100 + i,
+          })),
+          skipDuplicates: true,
+        });
+      }
+
+      if (components?.length) {
+        await tx.productComponent.createMany({
+          data: components.map((c, i) => ({
+            parentProductId: product.id,
+            childProductId: c.childProductId,
+            quantity: c.quantity ?? 1,
+            sortOrder: c.sortOrder ?? i,
+          })),
+          skipDuplicates: true,
+        });
+      }
+
+      return tx.product.findUniqueOrThrow({ where: { id: product.id }, include: PRODUCT_INCLUDE });
     });
 
     await this.invalidateProducts();
-    return this.mapProduct(product);
+    return this.mapProduct(created);
   }
 
   async update(id: string, dto: UpdateProductDto) {
     await this.findOneProduct(id);
 
-    const { optionGroups, ...productFields } = dto;
+    const { optionGroups, optionGroupIds, components, ...productFields } = dto;
 
     const updated = await this.prisma.$transaction(async (tx) => {
       await tx.product.update({
@@ -309,6 +375,38 @@ export class ProductsService {
         }
       }
 
+      // Grupos de BIBLIOTECA enganchados: sincroniza los vínculos (no toca los
+      // grupos compartidos en sí, solo el enganche de ESTE producto).
+      if (optionGroupIds !== undefined) {
+        await tx.productOptionGroup.deleteMany({ where: { productId: id } });
+        if (optionGroupIds.length) {
+          await tx.productOptionGroup.createMany({
+            data: optionGroupIds.map((gid, i) => ({
+              productId: id,
+              optionGroupId: gid,
+              sortOrder: 100 + i,
+            })),
+            skipDuplicates: true,
+          });
+        }
+      }
+
+      // Componentes del combo: replace-all.
+      if (components !== undefined) {
+        await tx.productComponent.deleteMany({ where: { parentProductId: id } });
+        if (components.length) {
+          await tx.productComponent.createMany({
+            data: components.map((c, i) => ({
+              parentProductId: id,
+              childProductId: c.childProductId,
+              quantity: c.quantity ?? 1,
+              sortOrder: c.sortOrder ?? i,
+            })),
+            skipDuplicates: true,
+          });
+        }
+      }
+
       return tx.product.findUniqueOrThrow({
         where: { id },
         include: PRODUCT_INCLUDE,
@@ -334,6 +432,46 @@ export class ProductsService {
     await this.prisma.product.delete({ where: { id } });
     await this.invalidateProducts();
     return { message: `Product ${id} permanently deleted` };
+  }
+
+  // ─── Biblioteca de grupos reutilizables ──────────────────────────────────────
+
+  /** Lista los grupos de biblioteca (reutilizables) con sus opciones. */
+  async listLibraryGroups() {
+    const groups = await this.prisma.optionGroup.findMany({
+      where: { isLibrary: true },
+      orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+      include: { options: { orderBy: { sortOrder: 'asc' } } },
+    });
+    return groups.map((g) => mapOptionGroup(g));
+  }
+
+  /** Crea un grupo de biblioteca (sin producto dueño, reutilizable en varios). */
+  async createLibraryGroup(dto: CreateOptionGroupDto) {
+    const group = await this.prisma.optionGroup.create({
+      data: {
+        productId: null,
+        isLibrary: true,
+        isActive: dto.isActive ?? true,
+        name: dto.name,
+        isRequired: dto.isRequired ?? true,
+        minSelections: dto.minSelections ?? 1,
+        maxSelections: dto.maxSelections ?? 1,
+        sortOrder: dto.sortOrder ?? 0,
+        options: {
+          create: (dto.options ?? []).map((o, i) => ({
+            name: o.name,
+            extraPrice: o.extraPrice ?? 0,
+            isAvailable: o.isAvailable ?? true,
+            sortOrder: o.sortOrder ?? i,
+            ...(o.imageUrl && { imageUrl: o.imageUrl }),
+          })),
+        },
+      },
+      include: { options: { orderBy: { sortOrder: 'asc' } } },
+    });
+    await this.invalidateProducts();
+    return mapOptionGroup(group);
   }
 
   // ─── OptionGroups ──────────────────────────────────────────────────────────
@@ -378,6 +516,7 @@ export class ProductsService {
         ...(dto.minSelections !== undefined && { minSelections: dto.minSelections }),
         ...(dto.maxSelections !== undefined && { maxSelections: dto.maxSelections }),
         ...(dto.sortOrder !== undefined && { sortOrder: dto.sortOrder }),
+        ...(dto.isActive !== undefined && { isActive: dto.isActive }),
       },
       include: { options: { orderBy: { sortOrder: 'asc' } } },
     });

@@ -33,6 +33,11 @@ export class CreateOptionGroupDto {
   @Type(() => Number)
   sortOrder?: number;
 
+  /** Para grupos de biblioteca: permite deshabilitarlo globalmente. */
+  @IsOptional()
+  @IsBoolean()
+  isActive?: boolean;
+
   @IsOptional()
   @ValidateNested({ each: true })
   @Type(() => CreateOptionDto)

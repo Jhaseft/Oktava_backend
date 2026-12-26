@@ -150,6 +150,24 @@ export class ProductsController {
     return this.productsService.hardDelete(id);
   }
 
+  // ─── Biblioteca de grupos reutilizables ──────────────────────────────────────
+
+  /** GET /option-groups — lista de grupos reutilizables (para elegir al crear producto) */
+  @Get('option-groups')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.ADMIN)
+  listLibraryGroups() {
+    return this.productsService.listLibraryGroups();
+  }
+
+  /** POST /option-groups — crea un grupo reutilizable (biblioteca) */
+  @Post('option-groups')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.ADMIN)
+  createLibraryGroup(@Body() dto: CreateOptionGroupDto) {
+    return this.productsService.createLibraryGroup(dto);
+  }
+
   // ─── OptionGroups ──────────────────────────────────────────────────────────
 
   /** POST /products/:id/option-groups */
