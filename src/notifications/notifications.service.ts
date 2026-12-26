@@ -1,4 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { InjectQueue } from '@nestjs/bullmq';
+import { Queue } from 'bullmq';
 import { PrismaService } from '../prisma.service';
 
 const EXPO_PUSH_URL = 'https://exp.host/--/api/v2/push/send';
@@ -24,7 +26,23 @@ export type PushMessage = {
 export class NotificationsService {
   private readonly logger = new Logger(NotificationsService.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @InjectQueue('push') private readonly queue: Queue,
+  ) {}
+
+  /**
+   * Encola un push para un usuario (entrega con reintentos vía BullMQ). No lanza.
+   * Si encolar falla (Redis caído), envía directo best-effort.
+   */
+  async enqueueToUser(userId: string, message: PushMessage): Promise<void> {
+    try {
+      await this.queue.add('push.send', { userId, message });
+    } catch (e: any) {
+      this.logger.warn(`No se pudo encolar push a ${userId}, envío directo: ${e?.message}`);
+      void this.sendToUser(userId, message);
+    }
+  }
 
   /** Guarda (o actualiza) el push token del usuario. */
   async savePushToken(userId: string, token: string): Promise<void> {

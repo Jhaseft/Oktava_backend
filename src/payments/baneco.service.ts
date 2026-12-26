@@ -501,7 +501,7 @@ export class BanecoService implements OnModuleInit, OnModuleDestroy {
     void this.banecoApi.cancelQR(qrId).catch(() => undefined);
 
     // Notificamos al cliente (ÚNICA notificación del flujo QR).
-    void this.notifications.sendToUser(payment.userId, {
+    void this.notifications.enqueueToUser(payment.userId, {
       title: 'Pago confirmado ✅',
       body: `Recibimos tu pago del pedido ${payment.order?.orderNumber ?? ''}. ¡Ya lo estamos gestionando!`,
       data: { type: 'payment_confirmed', orderId: payment.orderId },

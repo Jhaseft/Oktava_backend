@@ -12,6 +12,7 @@ import { NotificationsModule } from './notifications/notifications.module';
 import { StoreModule } from './store/store.module';
 import { BannersModule } from './banners/banners.module';
 import { CacheModule } from './cache/cache.module';
+import { QueuesModule } from './queues/queues.module';
 
 @Module({
   imports: [
@@ -20,6 +21,7 @@ import { CacheModule } from './cache/cache.module';
       envFilePath: '.env',
     }),
     CacheModule,
+    QueuesModule,
     PrismaModule,
     AuthModule,
     UsersModule,

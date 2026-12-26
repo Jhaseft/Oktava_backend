@@ -1,5 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { InjectQueue } from '@nestjs/bullmq';
+import { Queue } from 'bullmq';
 import axios from 'axios';
 import { createHmac, randomUUID } from 'crypto';
 import {
@@ -10,12 +12,12 @@ import {
 /**
  * Envía eventos de pedido al sistema externo (Restaurante_Oktava) por webhook.
  *
- * Fire-and-forget, igual que las notificaciones push: un fallo de entrega NO
- * debe romper la creación del pedido. Reintenta en memoria unas pocas veces con
- * espera corta para absorber caídas momentáneas, sin persistir nada (sin BD).
+ * El envío va por una COLA (BullMQ sobre Redis): se encola y el worker entrega
+ * con reintentos + backoff, y sobrevive reinicios del servidor (no se pierde un
+ * pedido). Si encolar falla (Redis caído) o no hay webhook configurado, hay
+ * fallback a envío directo best-effort, para no romper la creación del pedido.
  *
- * Seguridad: cada request lleva firma HMAC-SHA256 sobre `timestamp + "." + body`
- * con `WEBHOOK_SECRET`, para que el receptor verifique el origen.
+ * Seguridad: cada request lleva firma HMAC-SHA256 sobre `timestamp + "." + body`.
  */
 @Injectable()
 export class WebhooksService {
@@ -23,34 +25,73 @@ export class WebhooksService {
   private readonly enabled: boolean;
   private readonly targetUrl: string;
   private readonly secret: string;
-  private readonly maxAttempts: number;
 
-  constructor(private readonly config: ConfigService) {
+  constructor(
+    private readonly config: ConfigService,
+    @InjectQueue('webhooks') private readonly queue: Queue,
+  ) {
     this.enabled = this.config.get<string>('WEBHOOK_ENABLED') === 'true';
     this.targetUrl = this.config.get<string>('WEBHOOK_TARGET_URL') ?? '';
     this.secret = this.config.get<string>('WEBHOOK_SECRET') ?? '';
-    this.maxAttempts = Number(this.config.get<string>('WEBHOOK_MAX_ATTEMPTS') ?? 3);
 
     if (!this.enabled) {
       this.logger.warn('WEBHOOK_ENABLED != true — los pedidos NO se enviarán al sistema externo.');
     } else if (!this.targetUrl || !this.secret) {
-      this.logger.error(
-        'Webhook habilitado pero falta WEBHOOK_TARGET_URL o WEBHOOK_SECRET. No se enviará nada.',
-      );
+      this.logger.error('Webhook habilitado pero falta WEBHOOK_TARGET_URL o WEBHOOK_SECRET.');
     } else {
       this.logger.log(`Webhook de pedidos listo → ${this.targetUrl}`);
     }
   }
 
   /**
-   * Envía el evento `order.created`. No lanza: cualquier error se loguea.
+   * Encola el evento `order.created`. No lanza.
    * @param paid `true` si el pedido ya está pagado (QR/Niubiz); `false` si se
    *   cobrará en el local (retiro / contra entrega).
    */
-  async sendOrderCreated(order: any, user: any, paid: boolean): Promise<void> {
+  async enqueueOrderCreated(order: any, user: any, paid: boolean): Promise<void> {
     if (!this.enabled || !this.targetUrl || !this.secret) return;
     const data = this.buildData(order, user, paid);
-    await this.post('order.created', data);
+    try {
+      await this.queue.add('order.created', data);
+    } catch (e: any) {
+      this.logger.warn(`No se pudo encolar ${data.orderNumber}, envío directo: ${e?.message}`);
+      await this.deliverSafe(data);
+    }
+  }
+
+  /** Entrega real (un intento). LANZA si falla, para que BullMQ reintente. */
+  async deliver(data: OrderCreatedData): Promise<void> {
+    const body = JSON.stringify({
+      id: randomUUID(),
+      type: 'order.created',
+      createdAt: new Date().toISOString(),
+      data,
+    });
+    const timestamp = Date.now().toString();
+    const signature = createHmac('sha256', this.secret)
+      .update(`${timestamp}.${body}`)
+      .digest('hex');
+
+    await axios.post(this.targetUrl, body, {
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Oktava-Event': 'order.created',
+        'X-Oktava-Timestamp': timestamp,
+        'X-Oktava-Signature': `sha256=${signature}`,
+      },
+      timeout: 8000,
+    });
+    this.logger.log(`Pedido ${data.orderNumber} enviado al sistema externo.`);
+  }
+
+  /** Entrega directa best-effort (fallback cuando no hay cola). No lanza. */
+  private async deliverSafe(data: OrderCreatedData): Promise<void> {
+    try {
+      await this.deliver(data);
+    } catch (e: any) {
+      const detail = e?.response?.status ? `HTTP ${e.response.status}` : (e?.message ?? 'error');
+      this.logger.error(`Envío directo de ${data.orderNumber} falló: ${detail}`);
+    }
   }
 
   private buildData(order: any, user: any, paid: boolean): OrderCreatedData {
@@ -97,46 +138,5 @@ export class WebhooksService {
           ? order.createdAt.toISOString()
           : new Date(order.createdAt).toISOString(),
     };
-  }
-
-  private async post(event: string, data: OrderCreatedData): Promise<void> {
-    const body = JSON.stringify({
-      id: randomUUID(),
-      type: event,
-      createdAt: new Date().toISOString(),
-      data,
-    });
-    const timestamp = Date.now().toString();
-    const signature = createHmac('sha256', this.secret)
-      .update(`${timestamp}.${body}`)
-      .digest('hex');
-
-    const headers = {
-      'Content-Type': 'application/json',
-      'X-Oktava-Event': event,
-      'X-Oktava-Timestamp': timestamp,
-      'X-Oktava-Signature': `sha256=${signature}`,
-    };
-
-    for (let attempt = 1; attempt <= this.maxAttempts; attempt++) {
-      try {
-        await axios.post(this.targetUrl, body, { headers, timeout: 8000 });
-        this.logger.log(`Pedido ${data.orderNumber} enviado al sistema externo (${event}).`);
-        return;
-      } catch (e: any) {
-        const detail = e?.response?.status
-          ? `HTTP ${e.response.status}`
-          : (e?.message ?? 'error desconocido');
-        this.logger.warn(
-          `Envío de ${event} (${data.orderNumber}) falló [intento ${attempt}/${this.maxAttempts}]: ${detail}`,
-        );
-        if (attempt < this.maxAttempts) {
-          await new Promise((r) => setTimeout(r, 500 * attempt));
-        }
-      }
-    }
-    this.logger.error(
-      `No se pudo enviar ${event} del pedido ${data.orderNumber} tras ${this.maxAttempts} intentos.`,
-    );
   }
 }

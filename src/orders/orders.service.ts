@@ -348,7 +348,7 @@ export class OrdersService {
     // `emitOrderCreatedWebhook`), ya marcados como pagados.
     // Fire-and-forget: un fallo de entrega no debe romper la creación del pedido.
     if (initialStatus === OrderStatus.PENDING) {
-      void this.webhooks.sendOrderCreated(mapped, user, false);
+      void this.webhooks.enqueueOrderCreated(mapped, user, false);
     }
 
     return mapped;
@@ -367,7 +367,7 @@ export class OrdersService {
     });
     if (!order) return;
     const user = await this.prisma.user.findUnique({ where: { id: order.userId } });
-    await this.webhooks.sendOrderCreated(mapOrder(order), user, paid);
+    await this.webhooks.enqueueOrderCreated(mapOrder(order), user, paid);
   }
 
   async findMine(userId: string) {
@@ -425,7 +425,7 @@ export class OrdersService {
     if (order.status !== status) {
       const push = STATUS_PUSH[status];
       if (push) {
-        void this.notifications.sendToUser(updated.userId, {
+        void this.notifications.enqueueToUser(updated.userId, {
           title: push.title,
           body: `${push.body} (Pedido ${updated.orderNumber})`,
           data: { type: 'order', orderId: updated.id, status },
@@ -458,7 +458,7 @@ export class OrdersService {
     if (order.status !== status) {
       const push = STATUS_PUSH[status];
       if (push) {
-        void this.notifications.sendToUser(updated.userId, {
+        void this.notifications.enqueueToUser(updated.userId, {
           title: push.title,
           body: `${push.body} (Pedido ${updated.orderNumber})`,
           data: { type: 'order', orderId: updated.id, status },
